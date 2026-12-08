@@ -1,13 +1,17 @@
 import json
+import math
+import os
 import shutil
+import time
 import uuid
 from collections import deque
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
-from app.config import CLIPS_DIR, DOWNLOADS_DIR, STORAGE_DIR, TRANSCRIPTS_DIR
+from app.config import CLIP_TTL_MINUTES, CLIPS_DIR, DOWNLOADS_DIR, STORAGE_DIR, TRANSCRIPTS_DIR
 from app.db.sqlite import db_session
 from app.pipeline import enqueue_job
 from app.schemas import JobCreate
+from app.services.cleanup import is_clip_rendering, is_job_protected
 from app.services.downloader import VideoValidationError, check_video_duration
 from app.utils.logger import get_logger
 
@@ -19,12 +23,12 @@ def _build_video_url(file_path: str) -> str:
     if not file_path:
         return ""
     fp = Path(file_path)
+    if not fp.exists():
+        return ""
     try:
         rel = fp.resolve().relative_to(STORAGE_DIR.resolve())
         base = "/storage/" + rel.as_posix()
-        if fp.exists():
-            return f"{base}?v={int(fp.stat().st_mtime)}"
-        return base
+        return f"{base}?v={int(fp.stat().st_mtime)}"
     except Exception:
         return ""
 
@@ -37,7 +41,7 @@ def list_jobs(
     with db_session() as conn:
         rows = conn.execute(
             """
-            SELECT id, url, status, progress, failed_stage, error, created_at
+            SELECT id, url, status, progress, status_detail, failed_stage, error, expires_at, expired, created_at
             FROM jobs
             ORDER BY created_at DESC
             LIMIT ? OFFSET ?
@@ -77,6 +81,10 @@ def create_job(payload: JobCreate):
         "status_detail": "Queued for processing...",
         "failed_stage": None,
         "error": None,
+        "expired": False,
+        "expires_at": None,
+        "remaining_minutes": None,
+        "ttl_minutes": CLIP_TTL_MINUTES,
         "clips": [],
     }
 
@@ -90,8 +98,29 @@ def get_job(job_id: str):
 
         clip_rows = conn.execute("SELECT * FROM clips WHERE job_id=?", (job_id,)).fetchall()
 
+    now = time.time()
+    status = job_row["status"]
+    expires_at = job_row["expires_at"] if "expires_at" in job_row.keys() else None
+    db_expired = bool(job_row["expired"]) if "expired" in job_row.keys() else False
+    protected = is_job_protected(job_id, status)
+
+    time_expired = (
+        status == "completed"
+        and expires_at is not None
+        and now >= float(expires_at)
+        and not protected
+    )
+    job_expired = db_expired or time_expired
+
     clips = []
+    any_missing_clip_file = False
     for cr in clip_rows:
+        rendering_now = is_clip_rendering(cr["id"])
+        file_exists = bool(cr["file_path"] and os.path.exists(cr["file_path"]))
+        clip_expired = job_expired or (status == "completed" and not rendering_now and not file_exists)
+        if clip_expired and not rendering_now:
+            any_missing_clip_file = True
+
         clips.append({
             "id": cr["id"],
             "job_id": cr["job_id"],
@@ -99,20 +128,37 @@ def get_job(job_id: str):
             "start_time": cr["start_time"],
             "end_time": cr["end_time"],
             "file_path": cr["file_path"],
-            "video_url": _build_video_url(cr["file_path"]),
+            "video_url": "" if clip_expired else _build_video_url(cr["file_path"]),
             "score": cr["score"],
             "caption_style": cr["caption_style"],
+            "expired": clip_expired,
             "subtitles": json.loads(cr["subtitles_json"]) if cr["subtitles_json"] else [],
         })
+
+    if status == "completed" and clip_rows and any_missing_clip_file and not protected:
+        job_expired = True
+
+    remaining_minutes = None
+    if status == "completed":
+        if job_expired:
+            remaining_minutes = 0
+        elif expires_at is not None:
+            remaining_minutes = max(0, math.ceil((float(expires_at) - now) / 60.0))
+        else:
+            remaining_minutes = CLIP_TTL_MINUTES
 
     return {
         "id": job_row["id"],
         "url": job_row["url"],
-        "status": job_row["status"],
+        "status": status,
         "progress": job_row["progress"],
         "status_detail": job_row["status_detail"] if "status_detail" in job_row.keys() else None,
         "failed_stage": job_row["failed_stage"],
         "error": job_row["error"],
+        "expired": job_expired,
+        "expires_at": expires_at,
+        "remaining_minutes": remaining_minutes,
+        "ttl_minutes": CLIP_TTL_MINUTES,
         "clips": clips,
     }
 
@@ -123,7 +169,7 @@ def delete_job(job_id: str):
         job_row = conn.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not job_row:
             raise HTTPException(status_code=404, detail="Job not found")
-        if job_row["status"] not in ("completed", "failed"):
+        if is_job_protected(job_id, job_row["status"]):
             raise HTTPException(status_code=409, detail="Cannot delete a job that is currently processing")
 
         conn.execute("DELETE FROM clips WHERE job_id=?", (job_id,))

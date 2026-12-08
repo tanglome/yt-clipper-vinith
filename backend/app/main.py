@@ -10,6 +10,7 @@ from app.api import clips, donations, jobs
 from app.config import CORS_ORIGINS, MAX_CONCURRENT_JOBS, STORAGE_DIR
 from app.db.sqlite import DB_PATH, db_session, init_db
 from app.pipeline import mark_stale_jobs_failed
+from app.services.cleanup import start_cleanup_scheduler, stop_cleanup_scheduler
 from app.services.downloader import _resolve_cookiefile
 from app.utils.logger import get_logger
 from app.utils.middleware import log_requests_middleware
@@ -21,8 +22,10 @@ logger = get_logger("app")
 async def lifespan(app: FastAPI):
     init_db()
     mark_stale_jobs_failed()
+    start_cleanup_scheduler()
     logger.info(f"YT-Clipper API started (max_concurrent_jobs={MAX_CONCURRENT_JOBS})")
     yield
+    stop_cleanup_scheduler()
 
 
 app = FastAPI(title="YT-Clipper API", version="1.1.0", lifespan=lifespan)

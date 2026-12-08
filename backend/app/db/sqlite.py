@@ -42,12 +42,16 @@ def init_db():
                 status_detail TEXT,
                 failed_stage TEXT,
                 error TEXT,
+                expires_at REAL,
+                expired INTEGER DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
         for alter_sql in (
             "ALTER TABLE jobs ADD COLUMN failed_stage TEXT",
             "ALTER TABLE jobs ADD COLUMN status_detail TEXT",
+            "ALTER TABLE jobs ADD COLUMN expires_at REAL",
+            "ALTER TABLE jobs ADD COLUMN expired INTEGER DEFAULT 0",
         ):
             try:
                 cursor.execute(alter_sql)

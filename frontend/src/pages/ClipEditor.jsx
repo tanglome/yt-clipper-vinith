@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import api, { getClipDownloadUrl, getMediaUrl } from '../api/client'
-import { ArrowLeft, Download, Sliders, Sparkles, Check, Loader2 } from 'lucide-react'
+import { ArrowLeft, Download, Sliders, Sparkles, Check, Loader2, Timer } from 'lucide-react'
 import SeoHead from '../components/SeoHead'
 
 export default function ClipEditor() {
@@ -85,6 +85,30 @@ export default function ClipEditor() {
       <>
         <SeoHead title="Clip Editor | YT-Clipper" path={`/clip/${clipId}`} noindex />
         <div className="p-8 text-center text-red-500">{error}</div>
+      </>
+    )
+  }
+
+  if (clip && (clip.expired || !clip.video_url)) {
+    return (
+      <>
+        <SeoHead title="Clip expired | YT-Clipper" path={`/clip/${clipId}`} noindex />
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 mb-4">
+            <Timer size={24} />
+          </div>
+          <h2 className="text-2xl font-bold text-white mb-2">Clip expired</h2>
+          <p className="text-sm text-gray-400 max-w-md mb-6">
+            This clip was automatically deleted after {clip.ttl_minutes || 60} minutes to save storage.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="px-6 py-3 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 font-bold text-white text-sm transition cursor-pointer"
+          >
+            Generate New Clips
+          </button>
+        </div>
       </>
     )
   }
